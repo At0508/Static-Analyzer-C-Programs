@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_ir_inspector_detects_div_zero_and_null_access(tmp_path: Path) -> None:
+    output = tmp_path / "ir.json"
+    cmd = [sys.executable, str(ROOT / "tools" / "ir_inspector.py"), str(ROOT / "tests" / "fixtures" / "sample.ll"), "-o", str(output)]
+    proc = subprocess.run(cmd, check=False)
+    assert proc.returncode == 1
+    payload = json.loads(output.read_text())
+    rules = {finding["rule_id"] for finding in payload["findings"]}
+    assert "IR_DIV_ZERO_LITERAL" in rules
+    assert "IR_NULL_MEMORY_ACCESS" in rules
+    assert payload["stats"]["alloca"] == 1
+
+
+def test_sarif_export_and_html_report(tmp_path: Path) -> None:
+    sample = {
+        "schema": "c-static-analyzer-debugger/v1",
+        "count": 1,
+        "findings": [
+            {
+                "rule_id": "DIV_ZERO_LITERAL",
+                "severity": "error",
+                "file": "buggy.c",
+                "line": 10,
+                "column": 12,
+                "symbol": "",
+                "message": "literal division by zero",
+                "evidence": "return x / 0;",
+                "advice": "Validate denominators.",
+            }
+        ],
+    }
+    inp = tmp_path / "findings.json"
+    sarif = tmp_path / "findings.sarif"
+    html = tmp_path / "report.html"
+    inp.write_text(json.dumps(sample), encoding="utf-8")
+
+    subprocess.run([sys.executable, str(ROOT / "tools" / "sarif_export.py"), str(inp), str(sarif)], check=True)
+    subprocess.run([sys.executable, str(ROOT / "tools" / "html_report.py"), str(inp), str(html)], check=True)
+
+    assert json.loads(sarif.read_text())["version"] == "2.1.0"
+    assert "DIV_ZERO_LITERAL" in html.read_text()
+
+
+def test_cfg_dot_contains_edges() -> None:
+    proc = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "cfg_dot.py"), str(ROOT / "tests" / "fixtures" / "buggy.c")],
+        text=True,
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    assert "digraph cfg" in proc.stdout
+    assert "->" in proc.stdout

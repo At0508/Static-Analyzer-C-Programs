@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Build/run wrapper for the C static analyzer.
+
+This wrapper is intentionally thin: it locates the compiled C++ binary,
+executes it on one or more C files, and optionally writes JSON to disk.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BIN = REPO_ROOT / "build" / "c-static-analyzer"
+
+
+def run(binary: Path, files: list[Path], extra_args: list[str]) -> tuple[int, dict[str, Any]]:
+    cmd = [str(binary), *extra_args, *map(str, files)]
+    proc = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if proc.stderr:
+        print(proc.stderr, file=sys.stderr, end="")
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Analyzer did not emit valid JSON. Command: {' '.join(cmd)}") from exc
+    return proc.returncode, payload
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run the C static analyzer and save JSON diagnostics.")
+    parser.add_argument("files", nargs="+", type=Path, help="C source files to analyze")
+    parser.add_argument("--binary", type=Path, default=Path(os.environ.get("CSA_BINARY", DEFAULT_BIN)))
+    parser.add_argument("--output", "-o", type=Path, help="Optional JSON output path")
+    parser.add_argument("--no-memory", action="store_true", help="Disable memory ownership checks")
+    parser.add_argument("--no-control-flow", action="store_true", help="Disable control-flow checks")
+    parser.add_argument("--no-numeric", action="store_true", help="Disable numeric checks")
+    args = parser.parse_args()
+
+    if not args.binary.exists():
+        print(f"error: analyzer binary not found at {args.binary}", file=sys.stderr)
+        print("hint: run `make build` first", file=sys.stderr)
+        return 2
+
+    extra: list[str] = []
+    if args.no_memory:
+        extra.append("--no-memory")
+    if args.no_control_flow:
+        extra.append("--no-control-flow")
+    if args.no_numeric:
+        extra.append("--no-numeric")
+
+    code, payload = run(args.binary, args.files, extra)
+    rendered = json.dumps(payload, indent=2)
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
+    return code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
